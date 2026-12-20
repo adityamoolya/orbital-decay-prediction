@@ -4,11 +4,11 @@ Presentation-ready Streamlit dashboard for the Champion Variant D Satellite Orbi
 
 ## Dashboard Modes
 
-1. **Paste TLE / CelesTrak GP History:**
-   - Accepts standard **2-line / 3-line NORAD TLEs** or **CelesTrak GP CSV** rows (`gp.php?CATNR=...&FORMAT=csv`).
-   - Supports pasting epochs **one after another** (via the Append control) or in bulk.
-   - Pre-loaded with a real held-out test satellite placeholder (**NORAD 45062 / STARLINK-1171**, 20 chronological TLEs).
-   - **Epoch Requirements:** **2+ epochs minimum** (to compute decay rates `Δ/Δt`), **20+ epochs recommended** (to fill the 3/5/10/20 rolling orbital windows and `BSTAR` volatility). `LAUNCH_DATE` is not required; `SEMIMAJOR_AXIS`, `PERIOD`, `APOAPSIS`, and `PERIAPSIS` are automatically derived using WGS72 constants.
+1. **Paste Space-Track JSON / TLE / CelesTrak GP History:**
+   - Accepts **Space-Track OMM JSON** (arrays `[{...}, {...}]` or pasted comma-separated objects `{...}, {...},`), standard **2-line / 3-line NORAD TLEs**, or **CelesTrak GP CSV** rows (`gp.php?CATNR=...&FORMAT=csv`).
+   - Supports pasting epochs **one after another** (via the Append control) or in bulk, and includes an expandable **How Space-Track JSON Should Look** schema example.
+   - Pre-loaded with a real held-out test satellite default (**NORAD 45062 / STARLINK-1171**, 20 chronological Space-Track JSON epochs).
+   - **Epoch Requirements:** **2+ epochs minimum** (to compute decay rates `Δ/Δt`), **20+ epochs recommended** (to fill the 3/5/10/20 rolling orbital windows and `BSTAR` volatility). `LAUNCH_DATE` is not required; `SEMIMAJOR_AXIS`, `PERIOD`, `APOAPSIS`, and `PERIAPSIS` are automatically derived using WGS72 constants when absent.
 2. **Satellite Decay Replay (Test Set):**
    - Scrub epoch-by-epoch through 5 held-out test satellites (`SWIFT`, `STARLINK-1171`, `STARLINK-1357`, `CZ-6A DEB`, `STARLINK-36255`).
 

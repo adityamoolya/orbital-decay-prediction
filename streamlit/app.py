@@ -37,6 +37,8 @@ from tle_parser import (
     REAL_TLE_PLACEHOLDER,
     RECOMMENDED_EPOCHS,
     SAMPLE_CELESTRAK_CSV,
+    SPACE_TRACK_JSON_EXAMPLE,
+    append_telemetry_text,
     build_variant_d_trajectory,
     parse_telemetry_text,
 )
@@ -561,6 +563,13 @@ def _load_real_tle_example() -> None:
     st.session_state.pop("paste_batch_df", None)
 
 
+def _load_json_example() -> None:
+    st.session_state["tle_buffer"] = SPACE_TRACK_JSON_EXAMPLE
+    st.session_state["prior_days_tracked"] = float(REAL_PLACEHOLDER_META["prior_days_tracked"])
+    st.session_state["lifetime_fraction_end"] = float(REAL_PLACEHOLDER_META["lifetime_fraction"])
+    st.session_state.pop("paste_batch_df", None)
+
+
 def _load_csv_example() -> None:
     st.session_state["tle_buffer"] = SAMPLE_CELESTRAK_CSV
     st.session_state["prior_days_tracked"] = 0.0
@@ -580,42 +589,54 @@ def _append_single_tle() -> None:
     addition = st.session_state.get("append_tle_box", "").strip()
     if not addition:
         return
-    current = st.session_state.get("tle_buffer", "").strip()
-    st.session_state["tle_buffer"] = f"{current}\n{addition}" if current else addition
+    current = st.session_state.get("tle_buffer", "")
+    st.session_state["tle_buffer"] = append_telemetry_text(current, addition)
     st.session_state["append_tle_box"] = ""
     st.session_state.pop("paste_batch_df", None)
 
 
 def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
-    """Interactive mode where users paste TLEs / CelesTrak GP CSV rows one after another."""
+    """Interactive mode where users paste Space-Track JSON, TLEs, or CelesTrak GP CSV rows."""
     _init_paste_state()
 
     st.markdown(
         f"""
         <div class="epoch-guide-box">
-            <b>Epoch History Needed for Variant D Inference:</b>
-            Minimum <b>{MIN_EPOCHS_REQUIRED} chronological epochs</b> (required to compute velocity &amp; drag rates <code>Δ/Δt</code>),
-            <b>{RECOMMENDED_EPOCHS}+ epochs recommended</b> (fills the 3-, 5-, 10-, and 20-epoch rolling averages and <code>BSTAR</code> volatility).<br>
-            <b>Accepted Formats:</b> Standard 2-line / 3-line NORAD TLEs <i>or</i> CelesTrak GP CSV rows
-            (<code>gp.php?CATNR=...&amp;FORMAT=csv</code> — <code>SEMIMAJOR_AXIS</code>, <code>PERIOD</code>, <code>APOAPSIS</code>, <code>PERIAPSIS</code> are auto-computed; <code>LAUNCH_DATE</code> is not needed).
+            <b>Paste Space-Track JSON (recommended), 2/3-Line TLEs, or CelesTrak GP CSV:</b><br>
+            <b>Epoch History Needed:</b> Minimum <b>{MIN_EPOCHS_REQUIRED} chronological records</b> (to compute decay rates <code>Δ/Δt</code>),
+            <b>{RECOMMENDED_EPOCHS}+ records recommended</b> (fills the 3-, 5-, 10-, and 20-epoch rolling averages &amp; <code>BSTAR</code> volatility).<br>
+            <b>Space-Track JSON Tip:</b> Paste either a full JSON array <code>[&#123;...&#125;, &#123;...&#125;]</code> or comma-separated objects <code>&#123;...&#125;, &#123;...&#125;,</code> directly from Space-Track API output. <code>LAUNCH_DATE</code> is not required.
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    with st.expander("Telemetry Input Buffer & Sequential TLE Append", expanded=True):
-        btn_col1, btn_col2, btn_col3, _ = st.columns([1.45, 1.35, 0.85, 1.35])
+    with st.expander("Example: How Space-Track JSON Should Look (Click to Preview Format)", expanded=False):
+        st.caption(
+            "Model reads `EPOCH`, `MEAN_MOTION`, `ECCENTRICITY`, `INCLINATION`, `BSTAR`, `MEAN_MOTION_DOT`, `MEAN_MOTION_DDOT`, "
+            "`SEMIMAJOR_AXIS`, `PERIOD`, `APOAPSIS`, `PERIAPSIS` (auto-derived if absent), plus optional `NORAD_CAT_ID`, `OBJECT_NAME`, `GP_ID`. "
+            "Extra Space-Track metadata fields (`CCSDS_OMM_VERS`, `RA_OF_ASC_NODE`, `LAUNCH_DATE`, `TLE_LINE1`, etc.) are accepted cleanly and ignored."
+        )
+        st.code(SPACE_TRACK_JSON_EXAMPLE, language="json")
+
+    with st.expander("Telemetry Input Buffer & Sequential Append", expanded=True):
+        btn_col1, btn_col2, btn_col3, btn_col4 = st.columns([1.45, 1.15, 1.15, 0.85])
         btn_col1.button(
-            "Load Real Example (20 TLEs: STARLINK-1171)",
+            "Load Default (20 JSON Epochs: STARLINK-1171)",
             width="stretch",
             on_click=_load_real_tle_example,
         )
         btn_col2.button(
-            "Load CelesTrak CSV Demo (2 rows)",
+            "Load 2-Epoch JSON Example",
+            width="stretch",
+            on_click=_load_json_example,
+        )
+        btn_col3.button(
+            "Load CelesTrak CSV Demo",
             width="stretch",
             on_click=_load_csv_example,
         )
-        btn_col3.button(
+        btn_col4.button(
             "Clear Buffer",
             width="stretch",
             on_click=_clear_tle_buffer,
@@ -624,19 +645,19 @@ def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
         left_in, right_in = st.columns([1.45, 1.0], gap="medium")
         with left_in:
             st.text_area(
-                "Telemetry Sequence (paste 2+ TLEs or CelesTrak GP CSV rows in chronological order)",
+                "Space-Track JSON / TLE Sequence (pre-loaded with 20 real STARLINK-1171 JSON epochs)",
                 key="tle_buffer",
-                height=225,
-                help="Pre-loaded with 20 real historical TLEs from NORAD 45062 (STARLINK-1171). Edit or clear to paste your own.",
+                height=240,
+                help="Paste Space-Track OMM JSON ([{...}, {...}] or {...}, {...},), 2-line/3-line TLEs, or CelesTrak GP CSV rows.",
             )
         with right_in:
             st.text_area(
-                "Paste & Append One TLE / CSV Row at a Time",
+                "Paste & Append Next JSON Object / TLE One After Another",
                 key="append_tle_box",
-                height=105,
-                placeholder="Paste 1 TLE block (2-3 lines) or 1 CelesTrak CSV row here...",
+                height=120,
+                placeholder='Paste 1+ Space-Track JSON objects {"EPOCH": ...}, a 2-line TLE, or 1 CSV row...',
             )
-            st.button("Append Epoch to Sequence (+1)", width="stretch", on_click=_append_single_tle)
+            st.button("Append Epoch(s) to Sequence (+)", width="stretch", on_click=_append_single_tle)
 
             lc1, lc2 = st.columns(2)
             with lc1:
@@ -664,8 +685,8 @@ def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
     n_parsed = len(parsed_df)
     if n_parsed == 0:
         st.info(
-            "No valid TLE or CelesTrak GP CSV rows detected yet. Paste at least **2 epochs** "
-            "(**20+ recommended**), or click **Load Real Example (20 TLEs: STARLINK-1171)** above."
+            "No valid Space-Track JSON, TLE, or CelesTrak GP CSV rows detected yet. Paste at least **2 epochs** "
+            "(**20+ recommended**), or click **Load Default (20 JSON Epochs: STARLINK-1171)** above."
         )
         return
 
@@ -675,7 +696,8 @@ def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
             f"Perigee {parsed_df['PERIAPSIS'].iloc[0]:.1f} km / Apogee {parsed_df['APOAPSIS'].iloc[0]:.1f} km). "
             f"Minimum **{MIN_EPOCHS_REQUIRED} epochs** are needed to compute orbital decay rates (`Δ/Δt`), "
             f"and **{RECOMMENDED_EPOCHS}+ epochs** are recommended for full rolling windows. "
-            "Paste another TLE or CelesTrak CSV row in **Paste & Append One TLE / CSV Row at a Time** and click **Append Epoch (+1)**."
+            "Paste another Space-Track JSON object, TLE, or CSV row in **Paste & Append Next JSON Object / TLE One After Another** "
+            "and click **Append Epoch(s) to Sequence (+)**."
         )
         st.dataframe(
             parsed_df[["NORAD_CAT_ID", "OBJECT_NAME", "EPOCH", "PERIAPSIS", "APOAPSIS", "MEAN_MOTION", "BSTAR"]],
@@ -1027,12 +1049,12 @@ def main() -> None:
         operating_mode = st.radio(
             "Dashboard Mode",
             options=[
-                "Paste TLE / CelesTrak GP History",
+                "Paste Space-Track JSON / TLE / CSV",
                 "Satellite Decay Replay (Test Set)",
             ],
         )
 
-    if operating_mode == "Paste TLE / CelesTrak GP History":
+    if operating_mode == "Paste Space-Track JSON / TLE / CSV":
         render_paste_tle_mode(space_id=space_id, hf_token=hf_token_input)
     else:
         render_replay_mode(space_id=space_id, hf_token=hf_token_input)

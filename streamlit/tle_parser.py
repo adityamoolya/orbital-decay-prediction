@@ -1,17 +1,19 @@
 """
 tle_parser.py
 
-Parses standard 2-line / 3-line NORAD TLEs and CelesTrak GP CSV rows pasted one
-after another, derives WGS72 SGP4 orbital geometry (SEMIMAJOR_AXIS, PERIOD,
-APOAPSIS, PERIAPSIS), and engineers the full 35-feature Variant D telemetry table.
+Parses Space-Track OMM JSON arrays/objects (including comma-separated objects
+pasted directly from Space-Track API output), standard 2-line / 3-line NORAD TLEs,
+and CelesTrak GP CSV rows. Derives WGS72 SGP4 orbital geometry when missing and
+engineers the full 35-feature Variant D telemetry table.
 """
 
 from __future__ import annotations
 
 import csv
 from datetime import datetime, timedelta, timezone
-import io
+import json
 import math
+from pathlib import Path
 import re
 from typing import Any
 
@@ -26,8 +28,11 @@ SECONDS_PER_DAY = 86400.0
 MIN_EPOCHS_REQUIRED = 2
 RECOMMENDED_EPOCHS = 20
 
+STREAMLIT_DIR = Path(__file__).resolve().parent
+DEFAULT_JSON_PLACEHOLDER_PATH = STREAMLIT_DIR / "default_spacetrack_starlink.json"
+
 # Real held-out test satellite placeholder: NORAD 45062 (STARLINK-1171)
-# 20 chronological TLEs from its final ~6 days before actual decay on 2026-10-07.
+# 20 chronological Space-Track JSON records from its final ~6 days before decay on 2026-10-07.
 REAL_PLACEHOLDER_META = {
     "norad_id": 45062,
     "object_name": "STARLINK-1171",
@@ -35,71 +40,55 @@ REAL_PLACEHOLDER_META = {
     "lifetime_fraction": 0.99,
     "actual_decay_utc": "2026-10-07",
     "description": (
-        "20 real chronological Space-Track TLEs for NORAD 45062 (STARLINK-1171) "
+        "20 real chronological Space-Track OMM JSON epochs for NORAD 45062 (STARLINK-1171) "
         "recorded Sep 30 - Oct 6, 2026 (~0.44 days before actual atmospheric re-entry)."
     ),
 }
 
-REAL_TLE_PLACEHOLDER = """STARLINK-1171
-1 45062U 20006U   26273.51819299  .00767678  36081-3  59485-3 0  9995
-2 45062  53.0246 303.4107 0002654  56.3848 303.7440 16.14312930369344
-STARLINK-1171
-1 45062U 20006U   26273.64201337  .00845496  44689-3  65030-3 0  9998
-2 45062  53.0252 302.7543 0002295  59.8101 300.3162 16.14437754369366
-STARLINK-1171
-1 45062U 20006U   26274.19902256  .00720453  32014-3  52438-3 0  9999
-2 45062  53.0240 299.8141 0002577  61.0378 299.0916 16.15190220369453
-STARLINK-1171
-1 45062U 20006U   26274.57020812  .00734019  33683-3  51400-3 0  9994
-2 45062  53.0236 297.8515 0002604  61.6755 298.4543 16.15732274369514
-STARLINK-1171
-1 45062U 20006U   26275.31218758  .00861052  49040-3  55398-3 0  9997
-2 45062  53.0232 293.9232 0002533  66.6886 293.4417 16.16929171369637
-STARLINK-1171
-1 45062U 20006U   26275.55938882  .00830408  45626-3  51827-3 0  9990
-2 45062  53.0229 292.6127 0002537  67.9736 292.1570 16.17334673369672
-STARLINK-1171
-1 45062U 20006U   26276.05359757  .00910087  57184-3  53337-3 0  9996
-2 45062  53.0224 289.9909 0002433  73.0991 287.0312 16.18205694369757
-STARLINK-1171
-1 45062U 20006U   26276.48579862  .01045381  80597-3  57611-3 0  9994
-2 45062  53.0221 287.6951 0002324  78.7414 281.3885 16.19076158369829
-STARLINK-1171
-1 45062U 20006U   26277.04112670  .01143198  11829-4  56366-3 0  9991
-2 45062  53.0215 284.7411 0001970  83.9935 276.1328 16.20304855369917
-STARLINK-1171
-1 45062U 20006U   26277.41109852  .01249225  11853-4  57311-3 0  9996
-2 45062  53.0212 282.7695 0001897  92.9066 267.2189 16.21217264369979
-STARLINK-1171
-1 45062U 20006U   26277.59599836  .01419764  11867-4  62278-3 0  9990
-2 45062  53.0209 281.7831 0001759  95.4764 264.6476 16.21775767370009
-STARLINK-1171
-1 45062U 20006U   26278.02714811  .01963054  11910-4  75267-3 0  9998
-2 45062  53.0202 279.4796 0001443 106.1594 253.9604 16.23420643370070
-STARLINK-1171
-1 45062U 20006U   26278.45784850  .02130133  11957-4  70391-3 0  9994
-2 45062  53.0196 277.1730 0000956 115.8067 244.3072 16.25187085370148
-STARLINK-1171
-1 45062U 20006U   26278.51933956  .02061937  11962-4  66849-3 0  9998
-2 45062  53.0195 276.8432 0000907 121.1945 238.9184 16.25410287370150
-STARLINK-1171
-1 45062U 20006U   26279.01073389  .03977478  12065-4  93680-3 0  9994
-2 45062  53.0173 274.2012 0001019 288.1563  71.9367 16.28979970370236
-STARLINK-1171
-1 45062U 20006U   26279.13340267  .04238449  12078-4  91041-3 0  9991
-2 45062  53.0167 273.5408 0001106 227.4541 132.6408 16.29962311370254
-STARLINK-1171
-1 45062U 20006U   26279.25599439  .04363321  12108-4  84436-3 0  9993
-2 45062  53.0170 272.8769 0001569 241.6439 118.4445 16.31048325370275
-STARLINK-1171
-1 45062U 20006U   26279.43971464  .03460644  12150-4  57151-3 0  9991
-2 45062  53.0157 271.8845 0003309 243.6999 116.3704 16.32637660370307
-STARLINK-1171
-1 45062U 20006U   26279.50090959  .05023539  12161-4  75897-3 0  9999
-2 45062  53.0168 271.5473 0002652 224.5713 135.5118 16.33515548370319
-STARLINK-1171
-1 45062U 20006U   26279.56208021  .05796808  12199-4  81843-3 0  9991
-2 45062  53.0124 271.2223 0002113 262.5963  97.4841 16.34172533370326"""
+SPACE_TRACK_JSON_EXAMPLE = """[
+  {
+    "CCSDS_OMM_VERS": "3.0",
+    "COMMENT": "GENERATED VIA SPACE-TRACK.ORG API",
+    "CREATION_DATE": "2026-10-06T03:50:12",
+    "ORIGINATOR": "18 SPCS",
+    "OBJECT_NAME": "STARLINK-1171",
+    "OBJECT_ID": "2020-006U",
+    "EPOCH": "2026-10-06T03:12:05.120000",
+    "MEAN_MOTION": "16.30054000",
+    "ECCENTRICITY": "0.00011200",
+    "INCLINATION": "53.0168",
+    "BSTAR": "0.00090500000000",
+    "MEAN_MOTION_DOT": "0.04250000",
+    "MEAN_MOTION_DDOT": "0.0000120800000",
+    "SEMIMAJOR_AXIS": "6570.790",
+    "PERIOD": "88.341",
+    "APOAPSIS": "193.390",
+    "PERIAPSIS": "191.916",
+    "NORAD_CAT_ID": "45062",
+    "GP_ID": "351100001"
+  },
+  {
+    "CCSDS_OMM_VERS": "3.0",
+    "COMMENT": "GENERATED VIA SPACE-TRACK.ORG API",
+    "CREATION_DATE": "2026-10-06T12:40:19",
+    "ORIGINATOR": "18 SPCS",
+    "OBJECT_NAME": "STARLINK-1171",
+    "OBJECT_ID": "2020-006U",
+    "EPOCH": "2026-10-06T12:01:18.588576",
+    "MEAN_MOTION": "16.33515548",
+    "ECCENTRICITY": "0.00026520",
+    "INCLINATION": "53.0168",
+    "BSTAR": "0.00075897000000",
+    "MEAN_MOTION_DOT": "0.05023539",
+    "MEAN_MOTION_DDOT": "0.0000121610000",
+    "SEMIMAJOR_AXIS": "6561.500",
+    "PERIOD": "88.153",
+    "APOAPSIS": "185.100",
+    "PERIAPSIS": "181.371",
+    "NORAD_CAT_ID": "45062",
+    "GP_ID": "351150002"
+  }
+]"""
 
 SAMPLE_CELESTRAK_CSV = """OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,INCLINATION,RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,EPHEMERIS_TYPE,CLASSIFICATION_TYPE,NORAD_CAT_ID,ELEMENT_SET_NO,REV_AT_EPOCH,BSTAR,MEAN_MOTION_DOT,MEAN_MOTION_DDOT
 CALSPHERE 1,1964-063C,2026-12-19T02:05:37.694112,13.76800502,.0027889,90.2243,76.5000,92.4000,120.0000,0,U,900,999,9686,.31989E-3,.325E-5,0
@@ -124,6 +113,16 @@ DEFAULT_CSV_HEADER = [
     "MEAN_MOTION_DOT",
     "MEAN_MOTION_DDOT",
 ]
+
+
+def load_real_json_placeholder() -> str:
+    """Return the bundled 20-epoch Space-Track JSON string for STARLINK-1171."""
+    if DEFAULT_JSON_PLACEHOLDER_PATH.exists():
+        return DEFAULT_JSON_PLACEHOLDER_PATH.read_text(encoding="utf-8")
+    return SPACE_TRACK_JSON_EXAMPLE
+
+
+REAL_TLE_PLACEHOLDER = load_real_json_placeholder()
 
 
 def _parse_tle_decimal_exp(token: str) -> float:
@@ -206,12 +205,17 @@ def _parse_tle_pair(line1: str, line2: str, object_name: str | None = None) -> d
         "PERIOD": period,
         "APOAPSIS": apo,
         "PERIAPSIS": per,
+        "_GP_ID_SORT": 0,
     }
 
 
-def _row_dict_to_record(row: dict[str, str]) -> dict[str, Any]:
-    """Normalize a CelesTrak GP CSV row dictionary into canonical GP fields."""
-    norm = {k.strip().upper(): (v.strip() if v is not None else "") for k, v in row.items() if k}
+def _row_dict_to_record(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Space-Track JSON dict or CelesTrak GP CSV dict into canonical GP fields."""
+    norm = {
+        str(k).strip().upper(): ("" if v is None else str(v).strip())
+        for k, v in row.items()
+        if k
+    }
     epoch = pd.to_datetime(norm["EPOCH"], utc=True)
     mean_motion = float(norm["MEAN_MOTION"])
     eccentricity = float(norm["ECCENTRICITY"])
@@ -221,6 +225,8 @@ def _row_dict_to_record(row: dict[str, str]) -> dict[str, Any]:
     mm_ddot = float(norm.get("MEAN_MOTION_DDOT") or 0.0)
     norad_id = int(float(norm.get("NORAD_CAT_ID") or 0))
     name = norm.get("OBJECT_NAME") or (f"NORAD {norad_id}" if norad_id else "CUSTOM TARGET")
+    gp_id_raw = norm.get("GP_ID") or "0"
+    gp_id_sort = int(float(gp_id_raw)) if gp_id_raw else 0
 
     if all(norm.get(k) for k in ("SEMIMAJOR_AXIS", "PERIOD", "APOAPSIS", "PERIAPSIS")):
         sma = float(norm["SEMIMAJOR_AXIS"])
@@ -244,7 +250,85 @@ def _row_dict_to_record(row: dict[str, str]) -> dict[str, Any]:
         "PERIOD": period,
         "APOAPSIS": apo,
         "PERIAPSIS": per,
+        "_GP_ID_SORT": gp_id_sort,
     }
+
+
+def extract_json_objects(raw_text: str) -> list[dict[str, Any]] | None:
+    """
+    Parse Space-Track JSON inputs in any common paste shape:
+      - JSON array: [{...}, {...}]
+      - Single JSON object: {...}
+      - Comma-separated JSON objects with/without trailing comma: {...}, {...},
+      - Newline-delimited JSON objects (NDJSON)
+      - String-encoded JSON payload
+    Returns None if the text does not appear to be JSON.
+    """
+    stripped = raw_text.strip()
+    if not stripped:
+        return None
+
+    # Quick check before attempting JSON parsing
+    if not (stripped.startswith("{") or stripped.startswith("[") or stripped.startswith('"')):
+        return None
+
+    candidates = [stripped]
+    # Handle trailing comma or unbracketed list of {...}, {...} copied from Space-Track API
+    no_trailing_comma = re.sub(r",\s*$", "", stripped)
+    if no_trailing_comma.startswith("{") and not no_trailing_comma.startswith("["):
+        candidates.append(f"[{no_trailing_comma}]")
+    if stripped.startswith("[") and no_trailing_comma != stripped:
+        candidates.append(re.sub(r",\s*\]$", "]", stripped))
+
+    for cand in candidates:
+        try:
+            loaded = json.loads(cand)
+            if isinstance(loaded, str):
+                loaded = json.loads(loaded)
+            if isinstance(loaded, dict):
+                return [loaded]
+            if isinstance(loaded, list) and all(isinstance(x, dict) for x in loaded):
+                return loaded
+        except json.JSONDecodeError:
+            continue
+
+    # Fallback: NDJSON lines
+    ndjson_objs: list[dict[str, Any]] = []
+    for line in stripped.splitlines():
+        ln = re.sub(r",\s*$", "", line.strip())
+        if not ln:
+            continue
+        try:
+            obj = json.loads(ln)
+            if isinstance(obj, dict):
+                ndjson_objs.append(obj)
+            else:
+                return None
+        except json.JSONDecodeError:
+            return None
+    return ndjson_objs if ndjson_objs else None
+
+
+def append_telemetry_text(existing_text: str, addition_text: str) -> str:
+    """
+    Append pasted JSON objects, TLE blocks, or CSV rows cleanly into the buffer.
+    Keeps JSON buffers formatted as a single valid JSON array.
+    """
+    add_clean = addition_text.strip()
+    if not add_clean:
+        return existing_text
+
+    cur_clean = existing_text.strip()
+    if not cur_clean:
+        add_objs = extract_json_objects(add_clean)
+        return json.dumps(add_objs, indent=2) if add_objs is not None else add_clean
+
+    cur_objs = extract_json_objects(cur_clean)
+    add_objs = extract_json_objects(add_clean)
+    if cur_objs is not None and add_objs is not None:
+        return json.dumps(cur_objs + add_objs, indent=2)
+
+    return f"{cur_clean}\n{add_clean}"
 
 
 def _is_tle_line1(line: str) -> bool:
@@ -257,16 +341,47 @@ def _is_tle_line2(line: str) -> bool:
 
 def parse_telemetry_text(raw_text: str) -> tuple[pd.DataFrame, list[str]]:
     """
-    Parse pasted NORAD 2-line / 3-line TLE blocks and/or CelesTrak GP CSV lines.
-    Returns (chronological_df, warnings_list).
+    Parse pasted Space-Track OMM JSON, NORAD 2-line / 3-line TLEs, and/or
+    CelesTrak GP CSV lines. Returns (chronological_df, warnings_list).
     """
     records: list[dict[str, Any]] = []
     warnings: list[str] = []
 
-    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if not lines:
+    stripped = raw_text.strip()
+    if not stripped:
         return pd.DataFrame(), warnings
 
+    # 1. Try Space-Track JSON first
+    if stripped.startswith("{") or stripped.startswith("[") or stripped.startswith('"'):
+        json_objs = extract_json_objects(stripped)
+        if json_objs is None:
+            warnings.append(
+                "Detected JSON-style input, but could not parse it. Check for missing braces/quotes "
+                "or see 'Example: How Space-Track JSON Should Look'."
+            )
+            return pd.DataFrame(), warnings
+
+        for idx, obj in enumerate(json_objs, start=1):
+            try:
+                records.append(_row_dict_to_record(obj))
+            except Exception as exc:
+                warnings.append(f"Skipped JSON record #{idx}: {exc}")
+
+        if not records:
+            return pd.DataFrame(), warnings
+
+        df = pd.DataFrame(records)
+        df["EPOCH"] = pd.to_datetime(df["EPOCH"], utc=True)
+        df = (
+            df.sort_values(["EPOCH", "_GP_ID_SORT"])
+            .drop_duplicates(subset=["EPOCH"], keep="last")
+            .drop(columns=["_GP_ID_SORT"])
+            .reset_index(drop=True)
+        )
+        return df, warnings
+
+    # 2. Otherwise parse 2-line/3-line TLEs and/or CelesTrak GP CSV
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     csv_lines: list[str] = []
     csv_header: list[str] | None = None
     i = 0
@@ -305,7 +420,6 @@ def parse_telemetry_text(raw_text: str) -> tuple[pd.DataFrame, list[str]]:
             i += 1
             continue
 
-        # Otherwise treat as optional Line 0 satellite name before next Line 1
         pending_name = ln
         i += 1
 
@@ -333,7 +447,12 @@ def parse_telemetry_text(raw_text: str) -> tuple[pd.DataFrame, list[str]]:
 
     df = pd.DataFrame(records)
     df["EPOCH"] = pd.to_datetime(df["EPOCH"], utc=True)
-    df = df.sort_values("EPOCH").drop_duplicates(subset=["EPOCH"], keep="last").reset_index(drop=True)
+    df = (
+        df.sort_values(["EPOCH", "_GP_ID_SORT"])
+        .drop_duplicates(subset=["EPOCH"], keep="last")
+        .drop(columns=["_GP_ID_SORT"])
+        .reset_index(drop=True)
+    )
     return df, warnings
 
 
@@ -374,12 +493,14 @@ def build_variant_d_trajectory(
     for window in (5, 10, 20):
         df[f"bstar_std{window}"] = df["BSTAR"].rolling(window, min_periods=2).std().fillna(0.0)
 
-    # Approximate lifecycle_fraction progression ending at user-specified target value
     n_rows = len(df)
     end_frac = float(np.clip(lifetime_fraction_end, 0.0, 1.0))
     if n_rows > 1 and max(float(prior_days_tracked), 0.0) > 0.0:
         span_days = max((df["EPOCH"].iloc[-1] - first_epoch).total_seconds() / SECONDS_PER_DAY, 1e-6)
-        start_frac = max(end_frac - (span_days / max(df["days_since_first_epoch"].iloc[-1], 1.0)) * end_frac, 0.0)
+        start_frac = max(
+            end_frac - (span_days / max(df["days_since_first_epoch"].iloc[-1], 1.0)) * end_frac,
+            0.0,
+        )
         df["lifetime_fraction"] = np.linspace(start_frac, end_frac, n_rows)
     elif n_rows > 1:
         df["lifetime_fraction"] = np.linspace(0.0, end_frac, n_rows)
