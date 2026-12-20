@@ -550,8 +550,6 @@ def _init_paste_state() -> None:
         st.session_state["tle_buffer"] = REAL_TLE_PLACEHOLDER
     if "prior_days_tracked" not in st.session_state:
         st.session_state["prior_days_tracked"] = float(REAL_PLACEHOLDER_META["prior_days_tracked"])
-    if "lifetime_fraction_end" not in st.session_state:
-        st.session_state["lifetime_fraction_end"] = float(REAL_PLACEHOLDER_META["lifetime_fraction"])
     if "append_tle_box" not in st.session_state:
         st.session_state["append_tle_box"] = ""
 
@@ -559,28 +557,24 @@ def _init_paste_state() -> None:
 def _load_real_tle_example() -> None:
     st.session_state["tle_buffer"] = REAL_TLE_PLACEHOLDER
     st.session_state["prior_days_tracked"] = float(REAL_PLACEHOLDER_META["prior_days_tracked"])
-    st.session_state["lifetime_fraction_end"] = float(REAL_PLACEHOLDER_META["lifetime_fraction"])
     st.session_state.pop("paste_batch_df", None)
 
 
 def _load_json_example() -> None:
     st.session_state["tle_buffer"] = SPACE_TRACK_JSON_EXAMPLE
     st.session_state["prior_days_tracked"] = float(REAL_PLACEHOLDER_META["prior_days_tracked"])
-    st.session_state["lifetime_fraction_end"] = float(REAL_PLACEHOLDER_META["lifetime_fraction"])
     st.session_state.pop("paste_batch_df", None)
 
 
 def _load_csv_example() -> None:
     st.session_state["tle_buffer"] = SAMPLE_CELESTRAK_CSV
     st.session_state["prior_days_tracked"] = 0.0
-    st.session_state["lifetime_fraction_end"] = 0.50
     st.session_state.pop("paste_batch_df", None)
 
 
 def _clear_tle_buffer() -> None:
     st.session_state["tle_buffer"] = ""
     st.session_state["prior_days_tracked"] = 0.0
-    st.session_state["lifetime_fraction_end"] = 0.50
     st.session_state.pop("paste_hf_result", None)
     st.session_state.pop("paste_batch_df", None)
 
@@ -659,24 +653,13 @@ def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
             )
             st.button("Append Epoch(s) to Sequence (+)", width="stretch", on_click=_append_single_tle)
 
-            lc1, lc2 = st.columns(2)
-            with lc1:
-                prior_days = st.number_input(
-                    "Prior Tracked Days",
-                    key="prior_days_tracked",
-                    min_value=0.0,
-                    step=30.0,
-                    help="Days tracked before the first pasted TLE (e.g. 2426.8d for STARLINK-1171; leave 0 if full history is pasted).",
-                )
-            with lc2:
-                life_frac = st.slider(
-                    "Lifecycle Fraction",
-                    key="lifetime_fraction_end",
-                    min_value=0.0,
-                    max_value=1.0,
-                    step=0.01,
-                    help="Estimated fraction of orbital life elapsed (0 = launch/start, 1 = re-entry). Note: unknown in advance for active satellites.",
-                )
+            prior_days = st.number_input(
+                "Prior Tracked Days",
+                key="prior_days_tracked",
+                min_value=0.0,
+                step=30.0,
+                help="Days tracked before the first pasted TLE (e.g. 2426.8d for STARLINK-1171; leave 0 if full history is pasted).",
+            )
 
     parsed_df, warnings = parse_telemetry_text(st.session_state["tle_buffer"])
     for w in warnings:
@@ -709,7 +692,6 @@ def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
     feature_df = build_variant_d_trajectory(
         parsed_df,
         prior_days_tracked=float(prior_days),
-        lifetime_fraction_end=float(life_frac),
     )
     if feature_df.empty:
         st.error(
@@ -748,7 +730,7 @@ def render_paste_tle_mode(space_id: str, hf_token: str) -> None:
     )
 
     state_sig = hashlib.sha256(
-        f"{st.session_state['tle_buffer']}|{prior_days:.4f}|{life_frac:.4f}|{space_id}".encode()
+        f"{st.session_state['tle_buffer']}|{prior_days:.4f}|{space_id}".encode()
     ).hexdigest()
 
     cached_entry = st.session_state.get("paste_hf_result")
