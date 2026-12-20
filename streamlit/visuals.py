@@ -533,8 +533,8 @@ def build_countdown_comparison_chart(
     current_epoch: pd.Timestamp,
 ) -> go.Figure:
     """
-    Plot true days_to_decay vs. Variant D predicted days_to_decay across a held-out
-    test satellite's lifetime, highlighting the <30-day terminal re-entry zone.
+    Plot Variant D predicted days_to_decay (and true days_to_decay when present)
+    across a satellite's trajectory, highlighting the <30-day terminal re-entry zone.
     """
     epochs = pd.to_datetime(sat_df["EPOCH"], utc=True)
 
@@ -549,22 +549,26 @@ def build_countdown_comparison_chart(
         annotation_font=dict(size=10, color="#B91C1C"),
     )
 
-    fig.add_trace(
-        go.Scatter(
-            x=epochs,
-            y=sat_df["days_to_decay"],
-            mode="lines",
-            name="Actual Remaining Lifetime (days)",
-            line=dict(color="#0F172A", width=2.2, dash="dash"),
+    if "days_to_decay" in sat_df.columns and sat_df["days_to_decay"].notna().any():
+        fig.add_trace(
+            go.Scatter(
+                x=epochs,
+                y=sat_df["days_to_decay"],
+                mode="lines",
+                name="Actual Remaining Lifetime (days)",
+                line=dict(color="#0F172A", width=2.2, dash="dash"),
+            )
         )
-    )
+
     fig.add_trace(
         go.Scatter(
             x=epochs,
             y=sat_df["predicted_days_to_decay"],
-            mode="lines",
-            name="Variant D Predicted Lifetime (days)",
+            mode="lines+markers",
+            marker=dict(size=6, color="#0284C7"),
+            name="HF Space Predicted Lifetime (days)",
             line=dict(color="#0284C7", width=2.2),
+            connectgaps=True,
         )
     )
 
@@ -577,7 +581,7 @@ def build_countdown_comparison_chart(
 
     fig.update_layout(
         title=dict(
-            text="Held-Out Test Replay: Predicted vs. Actual Days to Decay",
+            text="Trajectory Prediction Over Epoch History (Hugging Face Variant D)",
             font=dict(color="#0F172A", size=14),
             x=0.01,
         ),

@@ -4,6 +4,4 @@ pandas>=2.2.0
 numpy>=2.0.0
 pyarrow>=18.0.0
 gradio-client>=1.4.0
-joblib>=1.4.0
-scikit-learn==1.9.1
 requests>=2.32.0

@@ -181,6 +181,28 @@ def predict(*values: float):
     return summary, round(days_pred, 4), bucket
 
 
+@gpu_decorator
+def predict_batch(rows_payload: list[dict] | dict | str):
+    """
+    Batch inference endpoint for trajectory verification and multi-epoch telemetry.
+    Accepts a JSON string or list of feature dicts matching FEATURE_COLS.
+    Returns a list of predicted days_to_decay floats.
+    """
+    import json
+
+    if isinstance(rows_payload, str):
+        rows_payload = json.loads(rows_payload)
+    if isinstance(rows_payload, dict) and "rows" in rows_payload:
+        rows_payload = rows_payload["rows"]
+    if not rows_payload:
+        return []
+
+    X = pd.DataFrame([[float(r[col]) for col in FEATURE_COLS] for r in rows_payload], columns=FEATURE_COLS)
+    raw_log_preds = model.predict(X)
+    days_preds = np.maximum(np.expm1(raw_log_preds), 0.0)
+    return [round(float(d), 4) for d in days_preds]
+
+
 def apply_preset(preset_name: str):
     preset = PRESETS[preset_name]
     return [preset[name] for name in ORDERED_INPUT_NAMES]
@@ -228,6 +250,17 @@ with gr.Blocks(title="Orbital Decay Prediction (Variant D)") as demo:
         inputs=input_components,
         outputs=[output_md, out_days, out_bucket],
     )
+
+    with gr.Accordion("Batch JSON API (for Dashboard Trajectory Inference)", open=False):
+        batch_input = gr.Textbox(value="[]", label="Feature Rows JSON", lines=3)
+        batch_btn = gr.Button("Run Batch Prediction")
+        batch_output = gr.JSON(label="Predicted Days List")
+        batch_btn.click(
+            fn=predict_batch,
+            inputs=[batch_input],
+            outputs=[batch_output],
+            api_name="predict_batch",
+        )
 
 
 if __name__ == "__main__":

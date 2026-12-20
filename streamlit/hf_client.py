@@ -1,21 +1,23 @@
 """
 hf_client.py
 
-Inference client for the Variant D Satellite Orbital Decay model.
-Supports calling the deployed Hugging Face Gradio Space via gradio_client
-as well as loading a local joblib fallback artifact when running offline.
+Hugging Face Space inference client for the Variant D Satellite Orbital Decay model.
+All inference runs exclusively through the deployed Hugging Face Gradio Space API
+(`adityamoolya/orbital-decay-prediction`). No local joblib model is loaded.
 """
 
 from __future__ import annotations
 
+import json
 import os
-from pathlib import Path
 import re
 from typing import Any
 
-import joblib
 import numpy as np
 import pandas as pd
+
+DEFAULT_HF_SPACE_ID = "adityamoolya/orbital-decay-prediction"
+HF_SPACE_URL = "https://huggingface.co/spaces/adityamoolya/orbital-decay-prediction"
 
 # Exact 35-feature input order expected by hosting/app.py
 ORDERED_INPUT_NAMES: list[str] = [
@@ -56,19 +58,12 @@ ORDERED_INPUT_NAMES: list[str] = [
     "days_since_first_epoch",
 ]
 
-STREAMLIT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = STREAMLIT_DIR.parent
-LOCAL_MODEL_CANDIDATES = [
-    REPO_ROOT / "hosting" / "hgb_variant_d_combined.joblib",
-    REPO_ROOT / "models" / "hgb_variant_d_combined.joblib",
-]
-
 
 def normalize_space_id(raw_value: str) -> str:
     """Convert a full Hugging Face Space URL or slug into 'owner/space-name'."""
     cleaned = raw_value.strip().rstrip("/")
     if not cleaned:
-        return ""
+        return DEFAULT_HF_SPACE_ID
     match = re.search(r"huggingface\.co/spaces/([^/]+/[^/?#]+)", cleaned)
     if match:
         return match.group(1)
@@ -86,85 +81,53 @@ def classify_horizon_bucket(days: float) -> str:
     return ">365 days (Long-term)"
 
 
-def find_local_model_path() -> Path | None:
-    """Locate a local Variant D joblib file if present in the repository."""
-    for path in LOCAL_MODEL_CANDIDATES:
-        if path.exists():
-            return path
-    return None
-
-
-def load_local_model(path: Path | None = None):
-    """Load the local Variant D HistGradientBoostingRegressor."""
-    target = path or find_local_model_path()
-    if target is None or not target.exists():
-        raise FileNotFoundError(
-            "Local Variant D model file not found in hosting/ or models/."
-        )
-    return joblib.load(target)
-
-
-def predict_local(model: Any, features: dict[str, float]) -> dict[str, Any]:
-    """Run local Variant D inference for a single 35-feature observation."""
-    feature_cols = list(model.feature_names_in_)
-    row = [[float(features[col]) for col in feature_cols]]
-    X = pd.DataFrame(row, columns=feature_cols)
-    raw_log = float(model.predict(X)[0])
-    days_pred = float(max(np.expm1(raw_log), 0.0))
-    return {
-        "predicted_days": round(days_pred, 4),
-        "horizon_bucket": classify_horizon_bucket(days_pred),
-        "raw_log1p": round(raw_log, 6),
-        "source": "Local Variant D Model",
-    }
-
-
-def predict_local_batch(model: Any, df: pd.DataFrame) -> np.ndarray:
-    """Run vectorized local Variant D inference across a trajectory DataFrame."""
-    feature_cols = list(model.feature_names_in_)
-    X = df[feature_cols]
-    raw_log = model.predict(X)
-    return np.maximum(np.expm1(raw_log), 0.0)
-
-
-def _discover_gradio_endpoint(client: Any) -> dict[str, Any]:
-    """Inspect Gradio Space API metadata to locate the predict endpoint."""
+def _discover_gradio_endpoints(client: Any) -> dict[str, Any]:
+    """Inspect Gradio Space API metadata to locate single & batch predict endpoints."""
     api_info = client.view_api(return_format="dict")
     named = api_info.get("named_endpoints", {})
     unnamed = api_info.get("unnamed_endpoints", {})
 
-    if "/predict" in named:
-        return {"api_name": "/predict"}
-    for ep_name, ep_meta in named.items():
-        if len(ep_meta.get("parameters", [])) == len(ORDERED_INPUT_NAMES):
-            return {"api_name": ep_name}
-    for fn_idx, ep_meta in unnamed.items():
-        if len(ep_meta.get("parameters", [])) == len(ORDERED_INPUT_NAMES):
-            return {"fn_index": int(fn_idx)}
-    return {"api_name": "/predict"}
+    single_kw: dict[str, Any] = {"api_name": "/predict"}
+    if "/predict" not in named:
+        found = False
+        for ep_name, ep_meta in named.items():
+            if len(ep_meta.get("parameters", [])) == len(ORDERED_INPUT_NAMES):
+                single_kw = {"api_name": ep_name}
+                found = True
+                break
+        if not found:
+            for fn_idx, ep_meta in unnamed.items():
+                if len(ep_meta.get("parameters", [])) == len(ORDERED_INPUT_NAMES):
+                    single_kw = {"fn_index": int(fn_idx)}
+                    break
+
+    batch_kw: dict[str, Any] | None = {"api_name": "/predict_batch"} if "/predict_batch" in named else None
+    return {"single": single_kw, "batch": batch_kw}
 
 
-def connect_hf_space(space_id: str, hf_token: str | None = None) -> tuple[Any, dict[str, Any]]:
-    """Initialize a gradio_client.Client and resolve its prediction endpoint."""
+def connect_hf_space(
+    space_id: str = DEFAULT_HF_SPACE_ID,
+    hf_token: str | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Initialize a gradio_client.Client and resolve its prediction endpoints."""
     from gradio_client import Client
 
     slug = normalize_space_id(space_id)
-    if not slug:
-        raise ValueError("Hugging Face Space ID cannot be empty.")
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip() or None
     client = Client(slug, token=token)
-    endpoint_kwargs = _discover_gradio_endpoint(client)
-    return client, endpoint_kwargs
+    endpoints = _discover_gradio_endpoints(client)
+    return client, endpoints
 
 
 def predict_via_hf_space(
     client: Any,
-    endpoint_kwargs: dict[str, Any],
+    endpoints: dict[str, Any],
     features: dict[str, float],
 ) -> dict[str, Any]:
     """Call the deployed Hugging Face Gradio Space API with 35 ordered floats."""
     ordered_args = [float(features[name]) for name in ORDERED_INPUT_NAMES]
-    result = client.predict(*ordered_args, **endpoint_kwargs)
+    single_kw = endpoints["single"] if "single" in endpoints else endpoints
+    result = client.predict(*ordered_args, **single_kw)
 
     # hosting/app.py returns: (summary_markdown, days_pred, bucket)
     if isinstance(result, (list, tuple)) and len(result) >= 3:
@@ -177,9 +140,53 @@ def predict_via_hf_space(
         days_pred = float(result)
         bucket = classify_horizon_bucket(days_pred)
 
+    days_pred = max(days_pred, 0.0)
     return {
-        "predicted_days": round(max(days_pred, 0.0), 4),
+        "predicted_days": round(days_pred, 4),
         "horizon_bucket": bucket,
-        "raw_log1p": round(float(np.log1p(max(days_pred, 0.0))), 6),
+        "raw_log1p": round(float(np.log1p(days_pred)), 6),
         "source": "Hugging Face Space API",
     }
+
+
+def predict_batch_via_hf_space(
+    client: Any,
+    endpoints: dict[str, Any],
+    df: pd.DataFrame,
+    max_points: int = 10,
+) -> pd.DataFrame:
+    """
+    Evaluate multiple trajectory epochs via the Hugging Face Space API.
+    Uses /predict_batch in a single request when available; otherwise samples
+    up to `max_points` evenly spaced epochs to respect ZeroGPU quota limits.
+    Returns a copy of the evaluated rows with a `predicted_days_to_decay` column.
+    """
+    if df.empty:
+        return df.copy()
+
+    batch_kw = endpoints.get("batch")
+    if batch_kw is not None:
+        payload = [
+            {col: float(row[col]) for col in ORDERED_INPUT_NAMES}
+            for _, row in df.iterrows()
+        ]
+        preds = client.predict(json.dumps(payload), **batch_kw)
+        out = df.copy()
+        out["predicted_days_to_decay"] = [max(float(p), 0.0) for p in preds]
+        return out
+
+    # Sample evenly spaced epochs when /predict_batch is not deployed on the Space
+    if len(df) > max_points:
+        indices = np.unique(np.linspace(0, len(df) - 1, max_points, dtype=int))
+        sub = df.iloc[indices].copy()
+    else:
+        sub = df.copy()
+
+    preds_list: list[float] = []
+    for _, row in sub.iterrows():
+        feat = {col: float(row[col]) for col in ORDERED_INPUT_NAMES}
+        res = predict_via_hf_space(client, endpoints, feat)
+        preds_list.append(float(res["predicted_days"]))
+
+    sub["predicted_days_to_decay"] = preds_list
+    return sub
